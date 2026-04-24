@@ -1,19 +1,27 @@
 {
   "expo": {
-    "name": "home-quest",
+    "name": "Home Quest",
     "slug": "home-quest",
-    "version": "1.0.0",
+    "scheme": "homequest",
+    "version": "0.1.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "newArchEnabled": true,
     "splash": {
-      "image": "./assets/splash-icon.png",
+      "image": "./assets/splash.png",
       "resizeMode": "contain",
-      "backgroundColor": "#ffffff"
+      "backgroundColor": "#2F5FE0"
     },
     "ios": {
-      "supportsTablet": true
+      "bundleIdentifier": "com.albertpalacio.homequest",
+      "supportsTablet": false,
+      "infoPlist": {
+        "NSCameraUsageDescription": "Home Quest uses the camera for before/after photos of your home maintenance work.",
+        "NSPhotoLibraryUsageDescription": "Home Quest lets you pick photos from your library to attach to quests.",
+        "NSPhotoLibraryAddUsageDescription": "Home Quest saves photos you take to your library.",
+        "NSUserNotificationUsageDescription": "Home Quest reminds you about upcoming home maintenance tasks."
+      }
     },
     "android": {
       "adaptiveIcon": {
@@ -25,6 +33,26 @@
     },
     "web": {
       "favicon": "./assets/favicon.png"
-    }
+    },
+    "plugins": [
+      "expo-router",
+      "expo-dev-client",
+      "expo-secure-store",
+      "expo-document-picker",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Home Quest uses your photo library for before/after photos.",
+          "cameraPermission": "Home Quest uses the camera for before/after photos."
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/notification-icon.png",
+          "color": "#2F5FE0"
+        }
+      ]
+    ]
   }
 }
