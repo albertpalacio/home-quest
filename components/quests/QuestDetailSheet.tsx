@@ -1,22 +1,30 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import * as ImagePicker from 'expo-image-picker';
 import {
   Camera,
+  CheckCircle2,
   ChevronRight,
   ChevronsLeftRight,
+  Circle,
+  DollarSign,
   Plus,
+  Trash2,
   X,
 } from 'lucide-react-native';
-import { useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
+  Animated,
   Image,
+  Keyboard,
   Linking,
   Modal,
   PanResponder,
   Pressable,
   ScrollView,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -25,8 +33,10 @@ import { Button } from '@/components/ui/Button';
 import { Pill } from '@/components/ui/Pill';
 import { getQuestPhotosForQuest, uploadQuestPhoto } from '@/lib/api/photos';
 import {
+  deleteQuest,
   getQuestTemplateMaterials,
   getQuestTemplateSteps,
+  updateQuestActualCost,
 } from '@/lib/api/quests';
 import { graphiteTheme } from '@/lib/constants/theme';
 import type {
@@ -361,6 +371,71 @@ export function QuestDetailSheet({
   const questId = quest?.id ?? '';
   const propertyId = quest?.property_id ?? '';
 
+  // Cost tracker state
+  const [costInput, setCostInput] = useState('');
+  const [costSaved, setCostSaved] = useState(false);
+
+  // Step checklist state (persisted per quest)
+  const [checkedSteps, setCheckedSteps] = useState<Set<string>>(new Set());
+
+  // Mark-done animation
+  const markDoneScale = useRef(new Animated.Value(1)).current;
+
+  const handleMarkDone = useCallback(() => {
+    Animated.sequence([
+      Animated.spring(markDoneScale, {
+        toValue: 0.93,
+        useNativeDriver: true,
+        speed: 40,
+        bounciness: 0,
+      }),
+      Animated.spring(markDoneScale, {
+        toValue: 1,
+        useNativeDriver: true,
+        speed: 20,
+        bounciness: 12,
+      }),
+    ]).start(() => onMarkDone());
+  }, [markDoneScale, onMarkDone]);
+
+  // Initialize cost input from quest.actual_cost
+  useEffect(() => {
+    if (quest?.actual_cost != null) {
+      setCostInput(String(quest.actual_cost));
+    } else {
+      setCostInput('');
+    }
+    setCostSaved(false);
+  }, [quest?.actual_cost]);
+
+  // Load checked steps from AsyncStorage
+  const stepsStorageKey = questId ? `checked_steps_${questId}` : null;
+  useEffect(() => {
+    if (!stepsStorageKey) return;
+    AsyncStorage.getItem(stepsStorageKey)
+      .then((val) => {
+        if (val) setCheckedSteps(new Set(JSON.parse(val) as string[]));
+        else setCheckedSteps(new Set());
+      })
+      .catch(() => setCheckedSteps(new Set()));
+  }, [stepsStorageKey]);
+
+  const toggleStep = useCallback(
+    (stepId: string) => {
+      if (!stepsStorageKey) return;
+      setCheckedSteps((prev) => {
+        const next = new Set(prev);
+        if (next.has(stepId)) next.delete(stepId);
+        else next.add(stepId);
+        AsyncStorage.setItem(stepsStorageKey, JSON.stringify([...next])).catch(
+          () => {},
+        );
+        return next;
+      });
+    },
+    [stepsStorageKey],
+  );
+
   const materialsQuery = useQuery({
     queryKey: ['quest-materials', template?.id],
     queryFn: () => getQuestTemplateMaterials(template?.id ?? ''),
@@ -403,6 +478,23 @@ export function QuestDetailSheet({
       await queryClient.invalidateQueries({
         queryKey: ['quest-photos', questId],
       });
+    },
+  });
+
+  const updateCostMutation = useMutation({
+    mutationFn: (actualCost: number | null) =>
+      updateQuestActualCost({ questId, actualCost }),
+    onSuccess: () => {
+      setCostSaved(true);
+      void queryClient.invalidateQueries({ queryKey: ['user_quests'] });
+    },
+  });
+
+  const deleteQuestMutation = useMutation({
+    mutationFn: () => deleteQuest({ questId }),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['quests'] });
+      onClose();
     },
   });
 
@@ -542,6 +634,89 @@ export function QuestDetailSheet({
               />
             </View>
 
+            {/* Cost Tracker */}
+            <View
+              className="mt-4 rounded-2xl border p-4"
+              style={{
+                backgroundColor: graphiteTheme.bg,
+                borderColor: graphiteTheme.border,
+              }}
+            >
+              <View className="flex-row items-center gap-2">
+                <DollarSign color={graphiteTheme.textFaded} size={14} />
+                <Text
+                  className="text-xs"
+                  style={{
+                    color: graphiteTheme.textFaded,
+                    fontFamily: 'Inter_500Medium',
+                    letterSpacing: 0.8,
+                  }}
+                >
+                  ACTUAL COST
+                </Text>
+              </View>
+              <View className="mt-2 flex-row items-center gap-2">
+                <View
+                  className="flex-1 flex-row items-center rounded-xl border px-3 py-2"
+                  style={{
+                    backgroundColor: graphiteTheme.surface,
+                    borderColor: graphiteTheme.border,
+                  }}
+                >
+                  <Text
+                    style={{
+                      color: graphiteTheme.textMuted,
+                      fontFamily: 'Inter_400Regular',
+                      marginRight: 4,
+                    }}
+                  >
+                    $
+                  </Text>
+                  <TextInput
+                    keyboardType="decimal-pad"
+                    onChangeText={(v) => {
+                      setCostInput(v);
+                      setCostSaved(false);
+                    }}
+                    onSubmitEditing={() => {
+                      Keyboard.dismiss();
+                      const n = parseFloat(costInput);
+                      if (!Number.isNaN(n)) updateCostMutation.mutate(n);
+                    }}
+                    placeholder="0.00"
+                    placeholderTextColor={graphiteTheme.textFaded}
+                    returnKeyType="done"
+                    style={{
+                      flex: 1,
+                      color: graphiteTheme.text,
+                      fontFamily: 'Inter_500Medium',
+                    }}
+                    value={costInput}
+                  />
+                </View>
+                <Pressable
+                  className="items-center justify-center rounded-xl px-4 py-2"
+                  disabled={updateCostMutation.isPending}
+                  onPress={() => {
+                    Keyboard.dismiss();
+                    const n = parseFloat(costInput);
+                    updateCostMutation.mutate(Number.isNaN(n) ? null : n);
+                  }}
+                  style={{ backgroundColor: graphiteTheme.accent }}
+                >
+                  <Text
+                    style={{
+                      color: '#fff',
+                      fontFamily: 'Inter_600SemiBold',
+                      fontSize: 13,
+                    }}
+                  >
+                    {costSaved ? '✓ Saved' : 'Save'}
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
+
             <View className="mt-6">
               <Text
                 className="text-base"
@@ -632,27 +807,44 @@ export function QuestDetailSheet({
               </Text>
 
               <View className="mt-2 gap-3">
-                {(stepsQuery.data ?? []).map((step, index) => (
-                  <View className="flex-row gap-3" key={step.id}>
-                    <Text
-                      className="w-8"
-                      style={{
-                        color: graphiteTheme.accent,
-                        fontFamily: 'monospace',
-                      }}
+                {(stepsQuery.data ?? []).map((step, index) => {
+                  const isDone = checkedSteps.has(step.id);
+                  return (
+                    <Pressable
+                      className="flex-row gap-3"
+                      key={step.id}
+                      onPress={() => toggleStep(step.id)}
                     >
-                      {String(index + 1).padStart(2, '0')}
-                    </Text>
-                    <Text
-                      style={{
-                        color: graphiteTheme.textMuted,
-                        fontFamily: 'Inter_400Regular',
-                      }}
-                    >
-                      {step.text}
-                    </Text>
-                  </View>
-                ))}
+                      <View className="mt-0.5">
+                        {isDone ? (
+                          <CheckCircle2
+                            color={graphiteTheme.accent}
+                            size={18}
+                          />
+                        ) : (
+                          <Circle
+                            color={graphiteTheme.borderStrong}
+                            size={18}
+                          />
+                        )}
+                      </View>
+                      <Text
+                        style={{
+                          color: isDone
+                            ? graphiteTheme.textFaded
+                            : graphiteTheme.textMuted,
+                          fontFamily: 'Inter_400Regular',
+                          textDecorationLine: isDone ? 'line-through' : 'none',
+                          flex: 1,
+                        }}
+                      >
+                        {String(index + 1).padStart(2, '0')}
+                        {'  '}
+                        {step.text}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
               </View>
             </View>
 
@@ -841,13 +1033,47 @@ export function QuestDetailSheet({
             className="px-5 pb-6 pt-3"
             style={{ borderTopWidth: 1, borderTopColor: graphiteTheme.border }}
           >
-            <Button
-              disabled={markDoneDisabled || quest.status === 'completed'}
-              fullWidth
-              onPress={onMarkDone}
+            <Pressable
+              className="mb-2 flex-row items-center justify-center gap-2 rounded-xl border py-2.5"
+              disabled={deleteQuestMutation.isPending}
+              onPress={() => {
+                Alert.alert(
+                  'Delete quest?',
+                  'This will permanently remove this quest from your list.',
+                  [
+                    { text: 'Cancel', style: 'cancel' },
+                    {
+                      text: 'Delete',
+                      style: 'destructive',
+                      onPress: () => {
+                        deleteQuestMutation.mutate();
+                      },
+                    },
+                  ],
+                );
+              }}
+              style={{ borderColor: graphiteTheme.red }}
             >
-              {quest.status === 'completed' ? 'Completed' : 'Mark Done'}
-            </Button>
+              <Trash2 color={graphiteTheme.red} size={14} />
+              <Text
+                style={{
+                  color: graphiteTheme.red,
+                  fontFamily: 'Inter_600SemiBold',
+                }}
+              >
+                {deleteQuestMutation.isPending ? 'Deleting…' : 'Delete Quest'}
+              </Text>
+            </Pressable>
+
+            <Animated.View style={{ transform: [{ scale: markDoneScale }] }}>
+              <Button
+                disabled={markDoneDisabled || quest.status === 'completed'}
+                fullWidth
+                onPress={handleMarkDone}
+              >
+                {quest.status === 'completed' ? 'Completed ✓' : 'Mark Done'}
+              </Button>
+            </Animated.View>
           </View>
         </Pressable>
       </Pressable>

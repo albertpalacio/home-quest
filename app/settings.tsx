@@ -1,7 +1,8 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import Constants from 'expo-constants';
 import { router } from 'expo-router';
-import { Alert, ScrollView, View } from 'react-native';
+import { useEffect, useState } from 'react';
+import { Alert, ScrollView, Switch, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Button } from '@/components/ui/Button';
 import { LinearCard } from '@/components/ui/LinearCard';
@@ -9,11 +10,16 @@ import { Text } from '@/components/ui/Text';
 import { deleteAllUserData, exportAllUserDataAsJson } from '@/lib/api/account';
 import { graphiteTheme } from '@/lib/constants/theme';
 import { useSession } from '@/lib/context/session-context';
+import {
+  getQuestRemindersEnabled,
+  setQuestRemindersEnabled,
+} from '@/lib/settings/reminders';
 
 export default function SettingsScreen() {
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
   const { userId, resetSession } = useSession();
+  const [remindersEnabled, setRemindersEnabled] = useState(true);
 
   const exportMutation = useMutation({
     mutationFn: exportAllUserDataAsJson,
@@ -29,6 +35,23 @@ export default function SettingsScreen() {
   });
 
   const version = Constants.expoConfig?.version ?? '1.0.0';
+
+  useEffect(() => {
+    let alive = true;
+
+    const load = async () => {
+      const enabled = await getQuestRemindersEnabled();
+      if (alive) {
+        setRemindersEnabled(enabled);
+      }
+    };
+
+    void load();
+
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   return (
     <View
@@ -69,6 +92,36 @@ export default function SettingsScreen() {
           >
             Achievements
           </Text>
+        </LinearCard>
+
+        <LinearCard className="rounded-lg border p-3">
+          <View className="flex-row items-center justify-between">
+            <View className="mr-3 flex-1">
+              <Text
+                style={{
+                  color: graphiteTheme.text,
+                  fontFamily: 'Inter_500Medium',
+                }}
+              >
+                Quest reminders
+              </Text>
+              <Text className="mt-1" style={{ color: graphiteTheme.textMuted }}>
+                Get a nudge before due tasks.
+              </Text>
+            </View>
+
+            <Switch
+              onValueChange={(value) => {
+                setRemindersEnabled(value);
+                void setQuestRemindersEnabled(value);
+              }}
+              value={remindersEnabled}
+              trackColor={{
+                false: graphiteTheme.borderStrong,
+                true: graphiteTheme.accent,
+              }}
+            />
+          </View>
         </LinearCard>
 
         <LinearCard className="rounded-lg border p-3">

@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import * as FileSystem from 'expo-file-system/legacy';
-import { FileText, Plus, UploadCloud, X } from 'lucide-react-native';
+import { FileText, Plus, Trash2, UploadCloud, X } from 'lucide-react-native';
 import { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
@@ -33,10 +33,13 @@ import { z } from 'zod';
 import { Button } from '@/components/ui/Button';
 import { LinearCard } from '@/components/ui/LinearCard';
 import {
+  createInspectionImportFingerprint,
+  deleteInspectionDocument,
   extractInspectionTextWithEdge,
   type InspectionDocumentWithSignedUrl,
   listInspectionDocuments,
   pickInspectionPdf,
+  type SaveInspectionCandidatesResult,
   saveInspectionCandidatesToQuests,
   setInspectionDocumentStatus,
   uploadInspectionDocument,
@@ -52,6 +55,8 @@ import {
   buildInspectionCandidates,
   extractInspectionSections,
   type InspectionCandidate,
+  normalizeInspectionLineItems,
+  splitInspectionCandidatesByConfidence,
 } from '@/lib/utils/inspection-parser';
 
 const tierOptions: Array<{ label: string; value: QuestTemplatesRow['tier'] }> =
@@ -67,12 +72,54 @@ function formatStatus(status: InspectionDocumentWithSignedUrl['status']) {
   return status.charAt(0).toUpperCase() + status.slice(1);
 }
 
+function statusTextColor(status: InspectionDocumentWithSignedUrl['status']) {
+  if (status === 'failed') {
+    return graphiteTheme.red;
+  }
+
+  if (status === 'parsed') {
+    return graphiteTheme.green;
+  }
+
+  if (status === 'parsing') {
+    return graphiteTheme.amber;
+  }
+
+  return graphiteTheme.textFaded;
+}
+
 type HomeSystem = {
   id: string;
   name: string;
   details?: string;
   serviceEveryMonths?: number;
   lastServiceDate?: string;
+  modelNumber?: string;
+  serialNumber?: string;
+  installDate?: string;
+  warrantyExpiresAt?: string;
+};
+
+type ImportMode = 'fast' | 'full';
+
+type ImportSummary = {
+  mode: ImportMode;
+  qualityScore: number;
+  createdCount: number;
+  skippedCount: number;
+  skippedDuplicateCount: number;
+  skippedIdempotentCount: number;
+  needsReviewCount: number;
+  usedFallback: boolean;
+};
+
+type PendingImportContext = {
+  documentId: string;
+  documentPath: string;
+  importRunId: string;
+  sourceFingerprint: string;
+  qualityScore: number;
+  mode: ImportMode;
 };
 
 function parseFeatureMap(value: unknown) {
@@ -157,6 +204,16 @@ function parseHomeSystems(property: PropertiesRow | null) {
         typeof item.lastServiceDate === 'string'
           ? item.lastServiceDate
           : undefined,
+      modelNumber:
+        typeof item.modelNumber === 'string' ? item.modelNumber : undefined,
+      serialNumber:
+        typeof item.serialNumber === 'string' ? item.serialNumber : undefined,
+      installDate:
+        typeof item.installDate === 'string' ? item.installDate : undefined,
+      warrantyExpiresAt:
+        typeof item.warrantyExpiresAt === 'string'
+          ? item.warrantyExpiresAt
+          : undefined,
     }));
 }
 
@@ -182,6 +239,25 @@ function systemDotColor(system: HomeSystem) {
   return graphiteTheme.green;
 }
 
+function summarizeImport(params: {
+  mode: ImportMode;
+  qualityScore: number;
+  saveResult: SaveInspectionCandidatesResult;
+  needsReviewCount: number;
+  usedFallback: boolean;
+}): ImportSummary {
+  return {
+    mode: params.mode,
+    qualityScore: params.qualityScore,
+    createdCount: params.saveResult.createdCount,
+    skippedCount: params.saveResult.skippedCount,
+    skippedDuplicateCount: params.saveResult.skippedDuplicateCount,
+    skippedIdempotentCount: params.saveResult.skippedIdempotentCount,
+    needsReviewCount: params.needsReviewCount,
+    usedFallback: params.usedFallback,
+  };
+}
+
 export default function HouseScreen() {
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
@@ -195,6 +271,11 @@ export default function HouseScreen() {
   const [reviewCandidates, setReviewCandidates] = useState<
     InspectionCandidate[]
   >([]);
+  const [pendingImportContext, setPendingImportContext] =
+    useState<PendingImportContext | null>(null);
+  const [importMode, setImportMode] = useState<ImportMode>('fast');
+  const [lastImportSummary, setLastImportSummary] =
+    useState<ImportSummary | null>(null);
   const [parseMessage, setParseMessage] = useState<string | null>(null);
   const [parseError, setParseError] = useState<string | null>(null);
   const [editOpen, setEditOpen] = useState(false);
@@ -213,6 +294,11 @@ export default function HouseScreen() {
   const [newSystemDetails, setNewSystemDetails] = useState('');
   const [newSystemInterval, setNewSystemInterval] = useState('');
   const [newSystemLastServiceDate, setNewSystemLastServiceDate] = useState('');
+  const [newSystemModelNumber, setNewSystemModelNumber] = useState('');
+  const [newSystemSerialNumber, setNewSystemSerialNumber] = useState('');
+  const [newSystemInstallDate, setNewSystemInstallDate] = useState('');
+  const [newSystemWarrantyExpiresAt, setNewSystemWarrantyExpiresAt] =
+    useState('');
   const [resolvedPropertyId, setResolvedPropertyId] = useState<string | null>(
     null,
   );
@@ -276,6 +362,41 @@ export default function HouseScreen() {
     enabled: Boolean(propertyId),
   });
 
+  const deleteDocumentMutation = useMutation({
+    mutationFn: async (documentId: string) =>
+      deleteInspectionDocument(documentId),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({
+        queryKey: ['inspection-documents', propertyId],
+      });
+      if (selectedDocument) {
+        setSelectedDocument(null);
+      }
+    },
+  });
+
+  function onPressDeleteDocument(document: InspectionDocumentWithSignedUrl) {
+    Alert.alert(
+      'Delete document?',
+      'This will permanently remove the report file and its record.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: () => {
+            void deleteDocumentMutation.mutateAsync(document.id).catch(() => {
+              Alert.alert(
+                'Delete failed',
+                'We could not delete this document right now. Please try again.',
+              );
+            });
+          },
+        },
+      ],
+    );
+  }
+
   const uploadMutation = useMutation({
     mutationFn: async () => {
       if (!propertyId) {
@@ -304,13 +425,30 @@ export default function HouseScreen() {
       });
 
       try {
+        const sourceFingerprint = createInspectionImportFingerprint(buffer);
+        const importRunId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
         const extractedText = await extractInspectionTextWithEdge(buffer);
         const templates = templatesQuery.data ?? (await getQuestTemplates());
         const parsed = extractInspectionSections(extractedText);
+        const quality = normalizeInspectionLineItems(parsed.lineItems);
         const candidates = buildInspectionCandidates({
-          lineItems: parsed.lineItems,
+          lineItems: quality.lineItems,
           templates,
         });
+
+        const { highConfidence, lowConfidence } =
+          splitInspectionCandidatesByConfidence(candidates, 70);
+
+        const mode: ImportMode = importMode;
+        const provenance = {
+          documentId: uploaded.id,
+          documentPath: uploaded.file_path,
+          importRunId,
+          sourceFingerprint,
+          qualityScore: quality.qualityScore,
+          mode,
+        };
 
         await setInspectionDocumentStatus({
           documentId: uploaded.id,
@@ -318,33 +456,84 @@ export default function HouseScreen() {
           extractedFindings: {
             fullText: extractedText,
             sections: parsed.sections,
-            lineItems: parsed.lineItems,
-            candidates,
+            lineItems: quality.lineItems,
+            qualityScore: quality.qualityScore,
+            fixedCount: quality.fixedCount,
+            droppedCount: quality.droppedCount,
+            duplicateCount: quality.duplicateCount,
+            highConfidenceCount: highConfidence.length,
+            lowConfidenceCount: lowConfidence.length,
+            importRunId,
+            sourceFingerprint,
+            mode,
           },
         });
 
-        setReviewCandidates(candidates);
-        setParseMessage(null);
-        await queryClient.invalidateQueries({
-          queryKey: ['inspection-documents', propertyId],
-        });
-      } catch {
+        if (mode === 'fast') {
+          const autoSave = await saveInspectionCandidatesToQuests({
+            propertyId,
+            candidates: highConfidence,
+            templatesById: new Map(templates.map((t) => [t.id, t])),
+            options: { provenance },
+          });
+
+          const summary = summarizeImport({
+            mode,
+            qualityScore: quality.qualityScore,
+            saveResult: autoSave,
+            needsReviewCount: lowConfidence.length,
+            usedFallback: false,
+          });
+
+          setLastImportSummary(summary);
+
+          if (lowConfidence.length > 0) {
+            setPendingImportContext(provenance);
+            setReviewCandidates(lowConfidence);
+          }
+
+          setParseMessage(null);
+          await queryClient.invalidateQueries({
+            queryKey: ['quests', propertyId],
+          });
+          await queryClient.invalidateQueries({
+            queryKey: ['inspection-documents', propertyId],
+          });
+        } else {
+          setPendingImportContext(provenance);
+          setReviewCandidates(candidates);
+          setParseMessage(null);
+          await queryClient.invalidateQueries({
+            queryKey: ['inspection-documents', propertyId],
+          });
+        }
+      } catch (error) {
+        const parseErrorMessage =
+          error instanceof Error
+            ? error.message
+            : "We couldn't read this one. You can still browse it as a reference.";
+
         await setInspectionDocumentStatus({
           documentId: uploaded.id,
           status: 'failed',
           extractedFindings: {
-            error:
-              "We couldn't read this one. You can still browse it as a reference.",
+            error: parseErrorMessage,
           },
         });
 
+        setReviewCandidates([]);
         setParseMessage(null);
         setParseError(
-          "We couldn't read this one. You can still browse it as a reference.",
+          `Report parsing failed. No tasks were created. ${parseErrorMessage}`,
+        );
+        Alert.alert(
+          'Import failed',
+          `Report parsing failed. No tasks were created. ${parseErrorMessage}`,
         );
         await queryClient.invalidateQueries({
           queryKey: ['inspection-documents', propertyId],
         });
+        return uploaded;
       }
 
       return uploaded;
@@ -370,15 +559,38 @@ export default function HouseScreen() {
         throw new Error('Property required.');
       }
 
-      await saveInspectionCandidatesToQuests({
+      const result = await saveInspectionCandidatesToQuests({
         propertyId,
         candidates: reviewCandidates,
         templatesById,
+        options: pendingImportContext
+          ? { provenance: pendingImportContext }
+          : undefined,
       });
+
+      return result;
     },
-    onSuccess: async () => {
+    onSuccess: async (result) => {
       setReviewCandidates([]);
-      await queryClient.invalidateQueries({ queryKey: ['quests'] });
+      setPendingImportContext(null);
+
+      if (lastImportSummary) {
+        const merged: ImportSummary = {
+          ...lastImportSummary,
+          createdCount: lastImportSummary.createdCount + result.createdCount,
+          skippedCount: lastImportSummary.skippedCount + result.skippedCount,
+          skippedDuplicateCount:
+            lastImportSummary.skippedDuplicateCount +
+            result.skippedDuplicateCount,
+          skippedIdempotentCount:
+            lastImportSummary.skippedIdempotentCount +
+            result.skippedIdempotentCount,
+          needsReviewCount: 0,
+        };
+        setLastImportSummary(merged);
+      }
+
+      await queryClient.invalidateQueries({ queryKey: ['quests', propertyId] });
     },
   });
 
@@ -467,6 +679,10 @@ export default function HouseScreen() {
             ? Number.parseInt(newSystemInterval, 10)
             : undefined,
           lastServiceDate: newSystemLastServiceDate.trim() || undefined,
+          modelNumber: newSystemModelNumber.trim() || undefined,
+          serialNumber: newSystemSerialNumber.trim() || undefined,
+          installDate: newSystemInstallDate.trim() || undefined,
+          warrantyExpiresAt: newSystemWarrantyExpiresAt.trim() || undefined,
         },
       ];
 
@@ -484,6 +700,10 @@ export default function HouseScreen() {
       setNewSystemDetails('');
       setNewSystemInterval('');
       setNewSystemLastServiceDate('');
+      setNewSystemModelNumber('');
+      setNewSystemSerialNumber('');
+      setNewSystemInstallDate('');
+      setNewSystemWarrantyExpiresAt('');
       await queryClient.invalidateQueries({ queryKey: ['properties'] });
     },
   });
@@ -627,6 +847,80 @@ export default function HouseScreen() {
             </Text>
           </Pressable>
 
+          <View className="mt-3 flex-row gap-2">
+            {(['fast', 'full'] as const).map((mode) => (
+              <Pressable
+                key={mode}
+                onPress={() => setImportMode(mode)}
+                className="flex-1 items-center rounded-full border py-2"
+                style={{
+                  borderColor:
+                    importMode === mode
+                      ? graphiteTheme.accent
+                      : graphiteTheme.border,
+                  backgroundColor:
+                    importMode === mode
+                      ? graphiteTheme.accentBg
+                      : graphiteTheme.surface,
+                }}
+              >
+                <Text
+                  className="text-xs"
+                  style={{
+                    color:
+                      importMode === mode
+                        ? graphiteTheme.accent
+                        : graphiteTheme.textMuted,
+                    fontFamily: 'Inter_600SemiBold',
+                  }}
+                >
+                  {mode === 'fast' ? '⚡ Fast import' : '📋 Review all'}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+
+          {lastImportSummary ? (
+            <View
+              className="mt-3 rounded-lg border p-3"
+              style={{
+                borderColor: graphiteTheme.border,
+                backgroundColor: graphiteTheme.surface,
+              }}
+            >
+              <Text
+                style={{
+                  color: graphiteTheme.text,
+                  fontFamily: 'Inter_600SemiBold',
+                }}
+              >
+                {lastImportSummary.usedFallback
+                  ? 'Last import (fallback)'
+                  : `Last import (${lastImportSummary.mode} mode)`}
+              </Text>
+              <Text
+                className="mt-1 text-xs"
+                style={{ color: graphiteTheme.textMuted }}
+              >
+                {`Created ${lastImportSummary.createdCount} task${lastImportSummary.createdCount !== 1 ? 's' : ''}`}
+                {lastImportSummary.skippedDuplicateCount > 0
+                  ? `, skipped ${lastImportSummary.skippedDuplicateCount} duplicate${lastImportSummary.skippedDuplicateCount !== 1 ? 's' : ''}`
+                  : ''}
+                {lastImportSummary.skippedIdempotentCount > 0
+                  ? `, ${lastImportSummary.skippedIdempotentCount} already existed`
+                  : ''}
+                {lastImportSummary.needsReviewCount > 0
+                  ? `, ${lastImportSummary.needsReviewCount} need review`
+                  : ''}
+                {lastImportSummary.qualityScore < 60
+                  ? ' — low quality scan'
+                  : lastImportSummary.qualityScore >= 85
+                    ? ' — great quality'
+                    : ''}
+              </Text>
+            </View>
+          ) : null}
+
           {!propertyId && !propertyQuery.isPending ? (
             <Text
               className="mt-2 text-xs"
@@ -653,26 +947,43 @@ export default function HouseScreen() {
                 onPress={() => setSelectedDocument(doc)}
               >
                 <View className="flex-row items-center justify-between">
-                  <View className="flex-row items-center gap-2">
+                  <View className="mr-3 flex-1 flex-row items-center gap-2">
                     <FileText color={graphiteTheme.textMuted} size={16} />
                     <Text
+                      ellipsizeMode="middle"
+                      numberOfLines={2}
                       style={{
                         color: graphiteTheme.text,
                         fontFamily: 'Inter_500Medium',
+                        flexShrink: 1,
                       }}
                     >
                       {doc.file_path.split('/').pop()}
                     </Text>
                   </View>
-                  <Text
-                    className="text-xs"
-                    style={{
-                      color: graphiteTheme.textFaded,
-                      fontFamily: 'Inter_500Medium',
-                    }}
-                  >
-                    {formatStatus(doc.status)}
-                  </Text>
+                  <View className="flex-row items-center gap-2">
+                    <Text
+                      className="text-xs"
+                      numberOfLines={1}
+                      style={{
+                        color: statusTextColor(doc.status),
+                        fontFamily: 'Inter_500Medium',
+                        flexShrink: 0,
+                      }}
+                    >
+                      {formatStatus(doc.status)}
+                    </Text>
+                    <Pressable
+                      className="rounded-full p-1"
+                      hitSlop={8}
+                      onPress={(event) => {
+                        event.stopPropagation();
+                        onPressDeleteDocument(doc);
+                      }}
+                    >
+                      <Trash2 color={graphiteTheme.red} size={14} />
+                    </Pressable>
+                  </View>
                 </View>
               </LinearCard>
             ))}
@@ -744,6 +1055,44 @@ export default function HouseScreen() {
                         ? `Service every ${system.serviceEveryMonths} months`
                         : 'Service cadence not set'}
                     </Text>
+                    {system.modelNumber ? (
+                      <Text
+                        className="mt-1 text-xs"
+                        style={{ color: graphiteTheme.textFaded }}
+                      >
+                        {`Model: ${system.modelNumber}`}
+                      </Text>
+                    ) : null}
+                    {system.serialNumber ? (
+                      <Text
+                        className="mt-1 text-xs"
+                        style={{ color: graphiteTheme.textFaded }}
+                      >
+                        {`Serial: ${system.serialNumber}`}
+                      </Text>
+                    ) : null}
+                    {system.installDate ? (
+                      <Text
+                        className="mt-1 text-xs"
+                        style={{ color: graphiteTheme.textFaded }}
+                      >
+                        {`Installed: ${system.installDate}`}
+                      </Text>
+                    ) : null}
+                    {system.warrantyExpiresAt ? (
+                      <Text
+                        className="mt-1 text-xs"
+                        style={{
+                          color:
+                            new Date(system.warrantyExpiresAt).getTime() <
+                            Date.now()
+                              ? graphiteTheme.red
+                              : graphiteTheme.green,
+                        }}
+                      >
+                        {`Warranty: ${system.warrantyExpiresAt}`}
+                      </Text>
+                    ) : null}
                   </View>
 
                   <View
@@ -1204,6 +1553,30 @@ export default function HouseScreen() {
                 value: newSystemLastServiceDate,
                 setValue: setNewSystemLastServiceDate,
                 placeholder: '2026-01-15',
+              },
+              {
+                label: 'Model number',
+                value: newSystemModelNumber,
+                setValue: setNewSystemModelNumber,
+                placeholder: 'GSX16',
+              },
+              {
+                label: 'Serial number',
+                value: newSystemSerialNumber,
+                setValue: setNewSystemSerialNumber,
+                placeholder: 'SN-12345',
+              },
+              {
+                label: 'Install date',
+                value: newSystemInstallDate,
+                setValue: setNewSystemInstallDate,
+                placeholder: '2023-06-10',
+              },
+              {
+                label: 'Warranty expires',
+                value: newSystemWarrantyExpiresAt,
+                setValue: setNewSystemWarrantyExpiresAt,
+                placeholder: '2030-06-10',
               },
             ].map((field) => (
               <View key={field.label}>

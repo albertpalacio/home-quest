@@ -17,6 +17,7 @@ import { graphiteTheme } from '@/lib/constants/theme';
 import { useProperty } from '@/lib/hooks/useProperty';
 import { useQuests } from '@/lib/hooks/useQuests';
 import { useQuestTemplates } from '@/lib/hooks/useQuestTemplates';
+import { assessRisk, RISK_BAND_COLORS, riskBand } from '@/lib/risk/engine';
 import type { QuestTemplatesRow, UserQuestsRow } from '@/lib/schemas';
 
 function formatCadence(cadence: QuestTemplatesRow['cadence']) {
@@ -44,6 +45,47 @@ function formatDueDate(date: string | null) {
   }
 
   return new Date(date).toLocaleDateString();
+}
+
+type RiskItem = {
+  quest: UserQuestsRow;
+  title: string;
+  score: number;
+  delayCost: number | null;
+  factors: string[];
+  confidence: 'low' | 'medium' | 'high';
+};
+
+function getSeasonalRecommendations(monthIndex: number) {
+  if ([11, 0, 1].includes(monthIndex)) {
+    return [
+      'Inspect weather seals and drafts',
+      'Service heating system and replace filters',
+      'Check attic insulation and pipes',
+    ];
+  }
+
+  if ([2, 3, 4].includes(monthIndex)) {
+    return [
+      'Inspect roof and gutters after winter',
+      'Service A/C before warm season',
+      'Check exterior drainage and grading',
+    ];
+  }
+
+  if ([5, 6, 7].includes(monthIndex)) {
+    return [
+      'Clean condenser coils and vents',
+      'Inspect irrigation for leaks',
+      'Power wash exterior surfaces',
+    ];
+  }
+
+  return [
+    'Clean gutters and downspouts',
+    'Check water heater and flush tank',
+    'Test smoke and CO detectors',
+  ];
 }
 
 export default function UpkeepScreen() {
@@ -129,6 +171,48 @@ export default function UpkeepScreen() {
 
     return { overdue, thisMonth, thisYear };
   }, [questsQuery.data, templatesById]);
+
+  const seasonalRecommendations = useMemo(() => {
+    return getSeasonalRecommendations(new Date().getMonth());
+  }, []);
+
+  const calendarByMonth = useMemo(() => {
+    const groups = new Map<string, typeof recurringQuests>();
+    recurringQuests.forEach((quest) => {
+      if (!quest.due_date) {
+        return;
+      }
+
+      const date = new Date(quest.due_date);
+      const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+      const rows = groups.get(key) ?? [];
+      groups.set(key, [...rows, quest]);
+    });
+
+    return [...groups.entries()].sort((a, b) => (a[0] > b[0] ? 1 : -1));
+  }, [recurringQuests]);
+
+  const riskQueue = useMemo(() => {
+    return recurringQuests
+      .map((quest) => {
+        const template = quest.template_id
+          ? (templatesById.get(quest.template_id) ?? null)
+          : null;
+        const assessment = assessRisk(quest, template);
+        if (!assessment.eligible) return null;
+        return {
+          quest,
+          title: quest.custom_title ?? template?.title ?? 'Untitled quest',
+          score: assessment.score,
+          delayCost: assessment.delayCost,
+          factors: assessment.factors,
+          confidence: assessment.confidence,
+        } satisfies RiskItem;
+      })
+      .filter((item): item is RiskItem => item !== null)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 3);
+  }, [recurringQuests, templatesById]);
 
   const selectedQuest = useMemo(() => {
     if (!selectedQuestId) {
@@ -250,6 +334,174 @@ export default function UpkeepScreen() {
         >
           Coming Up
         </Text>
+
+        {riskQueue.length > 0 ? (
+          <LinearCard className="rounded-lg border p-3">
+            <Text
+              style={{
+                color: graphiteTheme.text,
+                fontFamily: 'Inter_600SemiBold',
+              }}
+            >
+              Risk-first Queue
+            </Text>
+            <View className="mt-2 gap-2">
+              {riskQueue.map((item) => {
+                const band = riskBand(item.score);
+                const colors = RISK_BAND_COLORS[band];
+                return (
+                  <Pressable
+                    className="rounded-lg border px-3 py-2"
+                    key={item.quest.id}
+                    onPress={() => setSelectedQuestId(item.quest.id)}
+                    style={{
+                      borderColor: colors.border,
+                      backgroundColor: colors.bg,
+                    }}
+                  >
+                    <View className="flex-row items-center justify-between">
+                      <Text
+                        numberOfLines={1}
+                        style={{
+                          color: graphiteTheme.text,
+                          fontFamily: 'Inter_500Medium',
+                          flex: 1,
+                        }}
+                      >
+                        {item.title}
+                      </Text>
+                      <View
+                        className="ml-2 rounded-full px-2 py-0.5"
+                        style={{ backgroundColor: colors.border }}
+                      >
+                        <Text
+                          className="text-xs"
+                          style={{
+                            color: colors.text,
+                            fontFamily: 'Inter_600SemiBold',
+                          }}
+                        >
+                          {band.toUpperCase()}
+                        </Text>
+                      </View>
+                    </View>
+                    {item.factors.length > 0 && (
+                      <View className="mt-1 flex-row flex-wrap gap-1">
+                        {item.factors.map((f) => (
+                          <View
+                            key={f}
+                            className="rounded-full border px-2 py-0.5"
+                            style={{ borderColor: colors.border }}
+                          >
+                            <Text
+                              className="text-xs"
+                              style={{ color: colors.text }}
+                            >
+                              {f}
+                            </Text>
+                          </View>
+                        ))}
+                      </View>
+                    )}
+                    {item.delayCost != null && (
+                      <Text
+                        className="mt-1 text-xs"
+                        style={{
+                          color: colors.text,
+                          fontFamily: 'Inter_400Regular',
+                        }}
+                      >
+                        {`Estimated cost of delay: $${item.delayCost}`}
+                      </Text>
+                    )}
+                    {item.confidence === 'low' && (
+                      <Text
+                        className="mt-0.5 text-xs"
+                        style={{ color: graphiteTheme.textFaded }}
+                      >
+                        Limited data — score may change as info is added
+                      </Text>
+                    )}
+                  </Pressable>
+                );
+              })}
+            </View>
+            <Text
+              className="mt-2 text-xs"
+              style={{ color: graphiteTheme.textMuted }}
+            >
+              Score = tier + overdue days + category hazard. Cost shown only
+              from template data.
+            </Text>
+          </LinearCard>
+        ) : null}
+
+        <LinearCard className="rounded-lg border p-3">
+          <Text
+            style={{
+              color: graphiteTheme.text,
+              fontFamily: 'Inter_600SemiBold',
+            }}
+          >
+            Seasonal Smart Plan
+          </Text>
+          <View className="mt-2 gap-2">
+            {seasonalRecommendations.map((line) => (
+              <Text
+                key={line}
+                style={{
+                  color: graphiteTheme.textMuted,
+                  fontFamily: 'Inter_400Regular',
+                }}
+              >
+                • {line}
+              </Text>
+            ))}
+          </View>
+        </LinearCard>
+
+        {calendarByMonth.length > 0 ? (
+          <LinearCard className="rounded-lg border p-3">
+            <Text
+              style={{
+                color: graphiteTheme.text,
+                fontFamily: 'Inter_600SemiBold',
+              }}
+            >
+              Maintenance Calendar
+            </Text>
+            <View className="mt-2 gap-3">
+              {calendarByMonth.slice(0, 4).map(([key, rows]) => {
+                const label = new Date(`${key}-01T00:00:00`).toLocaleDateString(
+                  undefined,
+                  { month: 'long', year: 'numeric' },
+                );
+                return (
+                  <View key={key}>
+                    <Text
+                      className="text-xs"
+                      style={{
+                        color: graphiteTheme.textFaded,
+                        fontFamily: 'Inter_600SemiBold',
+                      }}
+                    >
+                      {label.toUpperCase()}
+                    </Text>
+                    <Text
+                      className="mt-1"
+                      style={{
+                        color: graphiteTheme.textMuted,
+                        fontFamily: 'Inter_400Regular',
+                      }}
+                    >
+                      {`${rows.length} task${rows.length === 1 ? '' : 's'} due`}
+                    </Text>
+                  </View>
+                );
+              })}
+            </View>
+          </LinearCard>
+        ) : null}
 
         {recurringQuests.length === 0 ? (
           <LinearCard className="rounded-lg border p-3">

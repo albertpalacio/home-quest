@@ -5,6 +5,9 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { CenterTabButton } from '@/components/ui/CenterTabButton';
 import { useSession } from '@/lib/context/session-context';
+import { useProperty } from '@/lib/hooks/useProperty';
+import { useQuestReminders } from '@/lib/hooks/useQuestReminders';
+import { useQuests } from '@/lib/hooks/useQuests';
 
 type Route = { key: string; name: string };
 
@@ -96,6 +99,7 @@ function CustomTabBar({ state, navigation }: TabBarProps) {
                 justifyContent: 'center',
                 gap: 4,
                 paddingVertical: 8,
+                position: 'relative',
               }}
             >
               <Icon
@@ -114,6 +118,18 @@ function CustomTabBar({ state, navigation }: TabBarProps) {
               >
                 {label}
               </Text>
+              {isFocused ? (
+                <View
+                  style={{
+                    position: 'absolute',
+                    bottom: 0,
+                    width: 20,
+                    height: 3,
+                    borderRadius: 99,
+                    backgroundColor: '#2F5FE0',
+                  }}
+                />
+              ) : null}
             </Pressable>
           );
         })}
@@ -124,6 +140,11 @@ function CustomTabBar({ state, navigation }: TabBarProps) {
 
 export default function TabsLayout() {
   const { isReady, onboardingComplete } = useSession();
+  const propertyQuery = useProperty();
+  const propertyId = propertyQuery.data?.[0]?.id ?? null;
+  const questsQuery = useQuests(propertyId);
+
+  useQuestReminders(questsQuery.data);
 
   if (!isReady) {
     return null;

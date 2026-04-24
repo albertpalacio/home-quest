@@ -205,7 +205,9 @@ export async function markQuestDoneAndCreateRecurringNext(params: {
     return { completedAt, createdNext: false };
   }
 
-  const baseDate = quest.due_date ? new Date(quest.due_date) : new Date();
+  const now = new Date();
+  const dueDate = quest.due_date ? new Date(quest.due_date) : null;
+  const baseDate = dueDate && dueDate.getTime() > now.getTime() ? dueDate : now;
   const nextDueDate = getNextDueDate(template.cadence, baseDate);
 
   const { error: insertError } = await supabase.from('user_quests').insert({
@@ -287,4 +289,35 @@ export async function updateQuestStatus(params: {
   }
 
   return userQuestsSchema.parse(data);
+}
+
+export async function updateQuestActualCost(params: {
+  questId: string;
+  actualCost: number | null;
+}) {
+  const supabase = getSupabaseClient();
+  const { data, error } = await supabase
+    .from('user_quests')
+    .update({ actual_cost: params.actualCost })
+    .eq('id', params.questId)
+    .select('*')
+    .single();
+
+  if (error) {
+    throw error;
+  }
+
+  return userQuestsSchema.parse(data);
+}
+
+export async function deleteQuest(params: { questId: string }) {
+  const supabase = getSupabaseClient();
+  const { error } = await supabase
+    .from('user_quests')
+    .delete()
+    .eq('id', params.questId);
+
+  if (error) {
+    throw error;
+  }
 }

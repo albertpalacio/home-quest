@@ -1,3 +1,4 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   differenceInCalendarDays,
@@ -5,18 +6,26 @@ import {
   isSameYear,
   parseISO,
   startOfDay,
+  startOfWeek,
+  subDays,
 } from 'date-fns';
 import { useRouter } from 'expo-router';
 import {
   Bell,
+  CheckCircle2,
+  Circle,
   Compass,
+  Flame,
   Plus,
   Search,
   Settings,
   Sparkles,
+  X,
+  Zap,
 } from 'lucide-react-native';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
+  Animated,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -29,6 +38,7 @@ import { AddQuestSheet } from '@/components/quests/AddQuestSheet';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { Pill } from '@/components/ui/Pill';
+import { ProgressBar } from '@/components/ui/ProgressBar';
 import { getSupabaseClient } from '@/lib/api/supabase';
 import { graphiteTheme } from '@/lib/constants/theme';
 import { useLevel } from '@/lib/hooks/useLevel';
@@ -83,10 +93,259 @@ function formatTier(tier: QuestTemplatesRow['tier'] | undefined) {
   return tier.replace('_', ' ');
 }
 
+const CHECKLIST_DISMISSED_KEY = 'onboarding_checklist_dismissed_v1';
+
+function XpCard({
+  xp,
+  level,
+}: {
+  xp: number;
+  level: ReturnType<typeof import('@/lib/utils/xp').getLevelFromXp>;
+}) {
+  const xpInLevel = xp - level.requiredXp;
+  const xpNeeded = level.nextLevel
+    ? level.nextLevel.requiredXp - level.requiredXp
+    : 0;
+
+  return (
+    <View
+      className="rounded-2xl border p-4"
+      style={{
+        backgroundColor: graphiteTheme.surface,
+        borderColor: graphiteTheme.border,
+      }}
+    >
+      <View className="flex-row items-center justify-between">
+        <View className="flex-row items-center gap-2">
+          <View
+            className="h-8 w-8 items-center justify-center rounded-full"
+            style={{ backgroundColor: graphiteTheme.accentBg }}
+          >
+            <Zap color={graphiteTheme.accent} size={14} />
+          </View>
+          <View>
+            <Text
+              className="text-xs"
+              style={{
+                color: graphiteTheme.textFaded,
+                fontFamily: 'Inter_500Medium',
+                letterSpacing: 0.8,
+              }}
+            >
+              LEVEL {level.level}
+            </Text>
+            <Text
+              style={{
+                color: graphiteTheme.text,
+                fontFamily: 'Inter_600SemiBold',
+                fontSize: 16,
+              }}
+            >
+              {level.title}
+            </Text>
+          </View>
+        </View>
+        <View className="items-end">
+          <Text
+            style={{
+              color: graphiteTheme.accent,
+              fontFamily: 'Inter_700Bold',
+              fontSize: 18,
+            }}
+          >
+            {xp.toLocaleString()}
+          </Text>
+          <Text
+            className="text-xs"
+            style={{
+              color: graphiteTheme.textFaded,
+              fontFamily: 'Inter_400Regular',
+            }}
+          >
+            total XP
+          </Text>
+        </View>
+      </View>
+
+      <View className="mt-3">
+        <ProgressBar animated progress={level.progressToNext} />
+        {level.nextLevel ? (
+          <View className="mt-1 flex-row justify-between">
+            <Text
+              className="text-xs"
+              style={{
+                color: graphiteTheme.textFaded,
+                fontFamily: 'Inter_400Regular',
+              }}
+            >
+              {xpInLevel} / {xpNeeded} XP
+            </Text>
+            <Text
+              className="text-xs"
+              style={{
+                color: graphiteTheme.textFaded,
+                fontFamily: 'Inter_400Regular',
+              }}
+            >
+              Next: {level.nextLevel.title}
+            </Text>
+          </View>
+        ) : (
+          <Text
+            className="mt-1 text-center text-xs"
+            style={{
+              color: graphiteTheme.accent,
+              fontFamily: 'Inter_500Medium',
+            }}
+          >
+            Max level reached!
+          </Text>
+        )}
+      </View>
+    </View>
+  );
+}
+
+const CHECKLIST_STEPS = [
+  {
+    id: 'add_quest',
+    label: 'Add your first quest',
+    hint: 'Tap the + button to get started',
+  },
+  {
+    id: 'complete_quest',
+    label: 'Complete a task',
+    hint: 'Mark any quest as done',
+  },
+  {
+    id: 'level_up',
+    label: 'Level up',
+    hint: 'Earn 300 XP to reach Apprentice II',
+  },
+];
+
+function OnboardingChecklist({
+  hasQuest,
+  hasCompleted,
+  hasLeveledUp,
+  onDismiss,
+}: {
+  hasQuest: boolean;
+  hasCompleted: boolean;
+  hasLeveledUp: boolean;
+  onDismiss: () => void;
+}) {
+  const done = [hasQuest, hasCompleted, hasLeveledUp];
+  const completedCount = done.filter(Boolean).length;
+
+  const anim = useMemo(() => new Animated.Value(1), []);
+
+  const handleDismiss = () => {
+    Animated.timing(anim, {
+      toValue: 0,
+      duration: 200,
+      useNativeDriver: true,
+    }).start(onDismiss);
+  };
+
+  return (
+    <Animated.View style={{ opacity: anim }}>
+      <View
+        className="rounded-2xl border p-4"
+        style={{
+          backgroundColor: graphiteTheme.surface,
+          borderColor: graphiteTheme.border,
+        }}
+      >
+        <View className="flex-row items-center justify-between">
+          <Text
+            style={{
+              color: graphiteTheme.text,
+              fontFamily: 'Inter_600SemiBold',
+              fontSize: 15,
+            }}
+          >
+            Getting Started
+          </Text>
+          <Pressable hitSlop={12} onPress={handleDismiss}>
+            <X color={graphiteTheme.textFaded} size={16} />
+          </Pressable>
+        </View>
+
+        <Text
+          className="mt-1 text-xs"
+          style={{
+            color: graphiteTheme.textMuted,
+            fontFamily: 'Inter_400Regular',
+          }}
+        >
+          {completedCount} of {CHECKLIST_STEPS.length} complete
+        </Text>
+
+        <View className="mt-3 gap-3">
+          {CHECKLIST_STEPS.map((step, i) => {
+            const isComplete = done[i] ?? false;
+            return (
+              <View className="flex-row items-start gap-3" key={step.id}>
+                {isComplete ? (
+                  <CheckCircle2
+                    color={graphiteTheme.green ?? '#1E8754'}
+                    size={18}
+                  />
+                ) : (
+                  <Circle color={graphiteTheme.borderStrong} size={18} />
+                )}
+                <View className="flex-1">
+                  <Text
+                    style={{
+                      color: isComplete
+                        ? graphiteTheme.textMuted
+                        : graphiteTheme.text,
+                      fontFamily: 'Inter_500Medium',
+                      textDecorationLine: isComplete ? 'line-through' : 'none',
+                    }}
+                  >
+                    {step.label}
+                  </Text>
+                  {!isComplete && (
+                    <Text
+                      className="mt-0.5 text-xs"
+                      style={{
+                        color: graphiteTheme.textFaded,
+                        fontFamily: 'Inter_400Regular',
+                      }}
+                    >
+                      {step.hint}
+                    </Text>
+                  )}
+                </View>
+              </View>
+            );
+          })}
+        </View>
+      </View>
+    </Animated.View>
+  );
+}
+
 export default function HubIndexScreen() {
   const router = useRouter();
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [checklistDismissed, setChecklistDismissed] = useState(false);
+
+  useEffect(() => {
+    AsyncStorage.getItem(CHECKLIST_DISMISSED_KEY)
+      .then((val) => {
+        if (val === 'true') setChecklistDismissed(true);
+      })
+      .catch(() => {});
+  }, []);
+
+  const dismissChecklist = () => {
+    setChecklistDismissed(true);
+    AsyncStorage.setItem(CHECKLIST_DISMISSED_KEY, 'true').catch(() => {});
+  };
 
   const queryClient = useQueryClient();
   const propertiesQuery = useProperty();
@@ -182,6 +441,29 @@ export default function HubIndexScreen() {
 
   const level = useLevel(completedXp);
 
+  const weekStreak = useMemo(() => {
+    const completedDates = quests
+      .filter((q) => q.status === 'completed' && q.completed_at)
+      .map((q) => parseISO(q.completed_at as string));
+
+    if (completedDates.length === 0) return 0;
+
+    let count = 0;
+    let weekStart = startOfWeek(new Date(), { weekStartsOn: 1 });
+
+    for (let i = 0; i < 52; i++) {
+      const weekEnd = new Date(weekStart.getTime() + 7 * 24 * 60 * 60 * 1000);
+      const hasActivity = completedDates.some(
+        (d) => d >= weekStart && d < weekEnd,
+      );
+      if (!hasActivity) break;
+      count++;
+      weekStart = subDays(weekStart, 7);
+    }
+
+    return count;
+  }, [quests]);
+
   const onRefresh = async () => {
     setIsRefreshing(true);
 
@@ -268,44 +550,57 @@ export default function HubIndexScreen() {
           {isLoading ? (
             <LoadingSkeleton />
           ) : quests.length === 0 ? (
-            <View
-              style={{
-                flex: 1,
-                alignItems: 'center',
-                justifyContent: 'center',
-                padding: 24,
-              }}
-            >
-              <Text
+            <View className="gap-5">
+              {!checklistDismissed ? (
+                <OnboardingChecklist
+                  hasCompleted={false}
+                  hasLeveledUp={level.level >= 2}
+                  hasQuest={false}
+                  onDismiss={dismissChecklist}
+                />
+              ) : null}
+
+              <XpCard level={level} xp={completedXp} />
+
+              <View
                 style={{
-                  fontSize: 20,
-                  fontWeight: '600',
-                  color: '#0F1116',
-                  marginBottom: 8,
-                  textAlign: 'center',
+                  flex: 1,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  padding: 24,
                 }}
               >
-                You're all caught up
-              </Text>
-              <Text
-                style={{
-                  fontSize: 14,
-                  color: '#5C6170',
-                  textAlign: 'center',
-                  marginBottom: 24,
-                  lineHeight: 20,
-                }}
-              >
-                Nothing overdue. Nothing on the horizon. Add a quest or let us
-                suggest a starter set.
-              </Text>
-              <Button
-                onPress={() => router.push('/quests')}
-                size="md"
-                variant="primary"
-              >
-                Browse quests
-              </Button>
+                <Text
+                  style={{
+                    fontSize: 20,
+                    fontWeight: '600',
+                    color: '#0F1116',
+                    marginBottom: 8,
+                    textAlign: 'center',
+                  }}
+                >
+                  You're all caught up
+                </Text>
+                <Text
+                  style={{
+                    fontSize: 14,
+                    color: '#5C6170',
+                    textAlign: 'center',
+                    marginBottom: 24,
+                    lineHeight: 20,
+                  }}
+                >
+                  Nothing overdue. Nothing on the horizon. Add a quest or let us
+                  suggest a starter set.
+                </Text>
+                <Button
+                  onPress={() => router.push('/quests')}
+                  size="md"
+                  variant="primary"
+                >
+                  Browse quests
+                </Button>
+              </View>
             </View>
           ) : (
             <View className="gap-5">
@@ -440,6 +735,57 @@ export default function HubIndexScreen() {
                 </View>
               </View>
 
+              {!checklistDismissed &&
+              (quests.length === 0 ||
+                !quests.some((q) => q.status === 'completed') ||
+                level.level < 2) ? (
+                <OnboardingChecklist
+                  hasCompleted={quests.some((q) => q.status === 'completed')}
+                  hasLeveledUp={level.level >= 2}
+                  hasQuest={quests.length > 0}
+                  onDismiss={dismissChecklist}
+                />
+              ) : null}
+
+              <XpCard level={level} xp={completedXp} />
+
+              {weekStreak > 0 ? (
+                <View
+                  className="flex-row items-center gap-3 rounded-2xl border p-4"
+                  style={{
+                    backgroundColor: graphiteTheme.surface,
+                    borderColor: graphiteTheme.border,
+                  }}
+                >
+                  <View
+                    className="h-9 w-9 items-center justify-center rounded-full"
+                    style={{ backgroundColor: '#FEF3C7' }}
+                  >
+                    <Flame color="#D97706" size={18} />
+                  </View>
+                  <View className="flex-1">
+                    <Text
+                      style={{
+                        color: graphiteTheme.text,
+                        fontFamily: 'Inter_600SemiBold',
+                        fontSize: 15,
+                      }}
+                    >
+                      {`${weekStreak}-week streak`}
+                    </Text>
+                    <Text
+                      className="mt-0.5 text-xs"
+                      style={{
+                        color: graphiteTheme.textMuted,
+                        fontFamily: 'Inter_400Regular',
+                      }}
+                    >
+                      Keep completing tasks every week!
+                    </Text>
+                  </View>
+                </View>
+              ) : null}
+
               <Pressable
                 className="flex-row items-center justify-center gap-2 rounded-2xl border border-dashed px-4 py-4"
                 onPress={() => setQuickAddOpen(true)}
@@ -475,7 +821,7 @@ export default function HubIndexScreen() {
 
                 <View className="w-[31%]">
                   <Card>
-                    <SectionLabel>SAVED</SectionLabel>
+                    <SectionLabel>SAVED YTD</SectionLabel>
                     <Text
                       className="mt-2"
                       style={{
@@ -491,7 +837,7 @@ export default function HubIndexScreen() {
 
                 <View className="w-[31%]">
                   <Card>
-                    <SectionLabel>LEVEL</SectionLabel>
+                    <SectionLabel>QUESTS</SectionLabel>
                     <Text
                       className="mt-2"
                       style={{
@@ -500,7 +846,7 @@ export default function HubIndexScreen() {
                         fontFamily: 'Inter_600SemiBold',
                       }}
                     >
-                      {level.title}
+                      {quests.length}
                     </Text>
                   </Card>
                 </View>

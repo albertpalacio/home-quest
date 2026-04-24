@@ -63,6 +63,15 @@ export function Button({
         justifyContent: 'center' as const,
         alignSelf: fullWidth ? ('stretch' as const) : ('flex-start' as const),
         opacity: disabled ? 0.5 : pressed ? 0.85 : 1,
+        ...(variant === 'primary' && !disabled
+          ? {
+              shadowColor: '#2F5FE0',
+              shadowOffset: { width: 0, height: 3 },
+              shadowOpacity: 0.35,
+              shadowRadius: 8,
+              elevation: 4,
+            }
+          : {}),
       })}
     >
       <Text

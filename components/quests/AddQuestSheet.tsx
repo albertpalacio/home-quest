@@ -1,6 +1,7 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { useMutation } from '@tanstack/react-query';
+import * as FileSystem from 'expo-file-system/legacy';
 import { X } from 'lucide-react-native';
 import { useEffect, useState } from 'react';
 import { Controller, useForm } from 'react-hook-form';
@@ -19,6 +20,7 @@ import type { z } from 'zod';
 
 import { Button } from '@/components/ui/Button';
 import {
+  createInspectionImportFingerprint,
   extractInspectionTextWithEdge,
   pickInspectionPdf,
   saveInspectionCandidatesToQuests,
@@ -35,6 +37,7 @@ import {
 import {
   buildInspectionCandidates,
   extractInspectionSections,
+  normalizeInspectionLineItems,
 } from '@/lib/utils/inspection-parser';
 
 type AddQuestFormInput = z.input<typeof addQuestSchema>;
@@ -77,6 +80,30 @@ function formatDateDisplay(value: string | null) {
   }
 
   return new Date(value).toLocaleDateString();
+}
+
+function base64ToArrayBuffer(base64: string) {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+
+  return bytes.buffer;
+}
+
+async function readFileBuffer(uri: string) {
+  try {
+    const response = await fetch(uri);
+    return await response.arrayBuffer();
+  } catch {
+    const base64 = await FileSystem.readAsStringAsync(uri, {
+      encoding: FileSystem.EncodingType.Base64,
+    });
+
+    return base64ToArrayBuffer(base64);
+  }
 }
 
 export function AddQuestSheet({
@@ -147,8 +174,7 @@ export function AddQuestSheet({
         return null;
       }
 
-      const response = await fetch(file.uri);
-      const fileBuffer = await response.arrayBuffer();
+      const fileBuffer = await readFileBuffer(file.uri);
 
       const uploaded = await uploadInspectionDocument({
         propertyId,
@@ -162,52 +188,72 @@ export function AddQuestSheet({
       });
 
       try {
+        const sourceFingerprint = createInspectionImportFingerprint(fileBuffer);
+        const importRunId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
         const extractedText = await extractInspectionTextWithEdge(fileBuffer);
         const templates = await getQuestTemplates();
         const templatesById = new Map(templates.map((item) => [item.id, item]));
 
         const parsed = extractInspectionSections(extractedText);
+        const quality = normalizeInspectionLineItems(parsed.lineItems);
         const candidates = buildInspectionCandidates({
-          lineItems: parsed.lineItems,
+          lineItems: quality.lineItems,
           templates,
         });
+
+        const provenance = {
+          documentId: uploaded.id,
+          documentPath: uploaded.file_path,
+          importRunId,
+          sourceFingerprint,
+          qualityScore: quality.qualityScore,
+          mode: 'fast' as const,
+        };
 
         await setInspectionDocumentStatus({
           documentId: uploaded.id,
           status: 'parsed',
           extractedFindings: {
-            lineItems: parsed.lineItems,
+            lineItems: quality.lineItems,
             sections: parsed.sections,
-            candidates,
+            qualityScore: quality.qualityScore,
+            importRunId,
+            sourceFingerprint,
           },
         });
 
-        const created = await saveInspectionCandidatesToQuests({
+        const saveResult = await saveInspectionCandidatesToQuests({
           propertyId,
           candidates,
           templatesById,
+          options: { provenance },
         });
 
-        if (created.length === 0) {
+        if (saveResult.createdCount === 0 && saveResult.skippedCount === 0) {
           throw new Error('No actionable tasks found in this report.');
         }
 
         return {
-          createdCount: created.length,
-          firstQuestId: created[0]?.id ?? null,
+          createdCount: saveResult.createdCount,
+          firstQuestId: saveResult.firstQuestId,
         };
       } catch (error) {
+        const parseErrorMessage =
+          error instanceof Error
+            ? error.message
+            : 'Unable to parse this report.';
         await setInspectionDocumentStatus({
           documentId: uploaded.id,
           status: 'failed',
           extractedFindings: {
-            error:
-              error instanceof Error
-                ? error.message
-                : 'Unable to parse this report.',
+            error: parseErrorMessage,
           },
         });
-        throw error;
+
+        throw new Error(
+          `Report parsing failed. No tasks were created. ${parseErrorMessage}`,
+        );
       }
     },
     onSuccess: async (result) => {
